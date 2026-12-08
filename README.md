@@ -154,20 +154,30 @@ The MediSlot API models domain entities as explicit resource URIs (`/api/v1/doct
 
 ---
 
-## Frontend Lazy Loading & Bundle Size Evidence (Task 2)
+## Frontend API Integration, Lazy Loading & Measured Performance (Task 2)
 
-Measured using `npm run build` (`vite build`):
+### Task 2 Implementation Summary
+- **API Configuration (`frontend/src/services/api.js`):** Reads `VITE_API_URL` (`http://localhost:5000/api/v1`) and attaches `Authorization: Bearer <token>` on authenticated requests.
+- **My Appointments (`frontend/src/pages/MyAppointmentsPage.jsx`):** Fetches `GET /api/v1/appointments/my` inside `useEffect()` with unmount safety (`isMounted`), maintains `appointments`, `loading`, and `error` states (resetting `loading` in `finally`), displays `"Unable to load your appointments. Please try again."` on failure, and calls `logout()` + redirects to `/` on HTTP `401`.
+- **Combined Client-Side Filtering:** Filters the fetched `appointments` array in-memory by `status` (`All | booked | checked-in | in-consultation | completed | cancelled`) and `visitType` (`All | in-person | video`) without making extra API requests or mutating the original array.
+- **Cancellation Without Refetch:** Clicking `Cancel` calls `PATCH /api/v1/appointments/:id/cancel` and updates only that appointment in `appointments` state from the server response; failures display the server error message without falsely marking the appointment cancelled.
+- **Booking API Integration (`frontend/src/pages/BookAppointmentPage.jsx`):** Submits `{ doctorId, date, timeSlot, visitType }` to `POST /api/v1/appointments`, displays the returned `appointmentNo` on `201`, displays the server error (e.g. `409` slot clash) on failure, and derives `Payable fee` during render (`100%` in-person, `Math.round(consultationFee * 0.8)` video).
+- **Route Code Splitting (`frontend/src/App.jsx`):** Loads `DoctorPanel` via `React.lazy(() => import('./pages/DoctorPanel'))` inside `<Suspense fallback={<p className="status-message">Loading doctor tools…</p>}>`, protected by `ProtectedRoute` (`requiredRole="doctor"`).
 
-| Build Configuration | Main JS Bundle Size | Separate DoctorPanel Chunk |
-| --- | --- | --- |
-| Before `React.lazy` (static import) | `279.45 kB` (`88.13 kB` gzip) | None (bundled in main JS) |
-| After `React.lazy` + `Suspense` | `279.23 kB` (`88.36 kB` gzip) | `DoctorPanel-_UTtVHD9.js` — `1.66 kB` (`0.77 kB` gzip) |
+### Bundle Size Comparison (Measured via `npm run build` in `frontend/`)
+
+| Version | Main JS bundle size |
+| --- | --- |
+| Before `React.lazy` (isolated static-import build) | `279.56 kB` (`88.16 kB` gzip) — `dist/assets/index-C_obPtRB.js` |
+| After `React.lazy` + `Suspense` | `279.34 kB` (`88.41 kB` gzip) — `dist/assets/index-t4mMXw9o.js` (`0.22 kB` smaller main bundle; separate chunk `dist/assets/DoctorPanel-DOLfmVLV.js` = `1.66 kB` / `0.77 kB` gzip) |
+
+`React.lazy` splits `DoctorPanel` into its own `1.66 kB` JavaScript chunk (`DoctorPanel-DOLfmVLV.js`), delaying its download until an authenticated `doctor` user navigates to `/doctor`. During production preview browser verification (`http://localhost:4175`), `0` `DoctorPanel` chunk requests occurred on `/` or `/my-appointments`, and `GET /assets/DoctorPanel-DOLfmVLV.js (200)` executed only upon opening `/doctor`.
 
 ### Instructions for DevTools Network (Slow 3G) Screenshot
-1. Run `npm run build && npm run preview` in `frontend/` (or `npm run dev`).
+1. Run `npm run build && npm run preview` in `frontend/`.
 2. Open the app in Chrome DevTools → **Network** tab, enable **Disable cache**, and set throttling to **Slow 3G**.
-3. Log in as a doctor and observe initial page load (the `DoctorPanel` chunk is not downloaded on `/` or `/my-appointments`).
-4. Navigate to `/doctor` and capture the Network tab showing the `DoctorPanel` chunk downloading only when `/doctor` is opened.
+3. Log in as a patient and confirm no `DoctorPanel-*.js` chunk downloads on `/` or `/my-appointments`.
+4. Log in as a doctor and navigate to `/doctor`; capture the Network tab showing `DoctorPanel-*.js` downloading only when `/doctor` is opened (and the `"Loading doctor tools…"` Suspense fallback while loading).
 
 ---
 

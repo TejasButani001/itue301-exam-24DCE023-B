@@ -16,13 +16,18 @@ function MyAppointmentsPage() {
   const [visitTypeFilter, setVisitTypeFilter] = useState('All');
 
   useEffect(() => {
+    let isMounted = true;
+
     const fetchAppointments = async () => {
       setLoading(true);
       setError('');
       try {
         const data = await apiRequest('/appointments/my', { token });
-        setAppointments(data.appointments || []);
+        if (isMounted) {
+          setAppointments(data.appointments || []);
+        }
       } catch (err) {
+        if (!isMounted) return;
         if (err.status === 401) {
           logout();
           navigate('/');
@@ -30,17 +35,24 @@ function MyAppointmentsPage() {
         }
         setError('Unable to load your appointments. Please try again.');
       } finally {
-        setLoading(false);
+        if (isMounted) {
+          setLoading(false);
+        }
       }
     };
 
     fetchAppointments();
+
+    return () => {
+      isMounted = false;
+    };
   }, [token, logout, navigate]);
 
   const handleCancel = async (appointmentNo) => {
     const target = appointments.find((a) => a.appointmentNo === appointmentNo);
     if (!target) return;
 
+    setError('');
     try {
       const data = await apiRequest(`/appointments/${target._id}/cancel`, {
         method: 'PATCH',
@@ -108,7 +120,7 @@ function MyAppointmentsPage() {
         <p className="status-message">No appointments found.</p>
       )}
 
-      {!loading && !error && filteredAppointments.length > 0 && (
+      {!loading && filteredAppointments.length > 0 && (
         <div className="cards-grid">
           {filteredAppointments.map((appt) => (
             <AppointmentCard

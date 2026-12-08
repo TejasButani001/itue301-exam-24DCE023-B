@@ -30,9 +30,12 @@ function BookAppointmentPage() {
   const [bookedAppointmentNo, setBookedAppointmentNo] = useState('');
 
   useEffect(() => {
+    let isMounted = true;
+
     const fetchDoctors = async () => {
       try {
         const data = await apiRequest('/doctors');
+        if (!isMounted) return;
         const list = data.doctors || [];
         setDoctors(list);
         const firstAvailable = list.find((d) => d.isAvailable) || list[0];
@@ -40,13 +43,21 @@ function BookAppointmentPage() {
           setDoctorId(firstAvailable._id);
         }
       } catch (err) {
-        setError(err.message || 'Unable to load doctors');
+        if (isMounted) {
+          setError(err.message || 'Unable to load doctors');
+        }
       } finally {
-        setDoctorsLoading(false);
+        if (isMounted) {
+          setDoctorsLoading(false);
+        }
       }
     };
 
     fetchDoctors();
+
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   // Derive payable fee during render instead of storing in separate state
