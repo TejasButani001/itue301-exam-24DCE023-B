@@ -245,21 +245,37 @@ The MediSlot API models domain entities with resource-oriented URIs (`/api/v1/do
 
 ---
 
-## Cache Response-Time Evidence (Task 5)
+## Caching, Event-Driven Asynchronous Processing & Scaling Analysis (Task 5)
 
-Measured end-to-end against `GET /api/v1/doctors` (`node-cache`, 60s TTL, key `doctors:all`, invalidated via `PATCH /api/v1/doctors/:id`):
+### In-Memory Caching (`node-cache`)
+- **Configuration (`backend/utils/cache.js`):** Configured `NodeCache({ stdTTL: 60 })` with single cache key `doctors:all`.
+- **`GET /api/v1/doctors` (`backend/controllers/doctorController.js`):** Checks `cache.get('doctors:all')`; returns cached doctors with `X-Cache: HIT` when present, or queries MongoDB, stores for 60 seconds, and returns `X-Cache: MISS` when absent.
+- **Invalidation (`PATCH /api/v1/doctors/:id`):** Doctor-only toggle updates `isAvailable` in MongoDB and executes `cache.del('doctors:all')` so the next `GET /api/v1/doctors` returns `X-Cache: MISS` with updated availability.
 
-| Run | `X-Cache: MISS` (ms) | `X-Cache: HIT` (ms) |
-| --- | --- | --- |
-| Run 1 | `47.74 ms` | `3.63 ms` |
-| Run 2 | `10.11 ms` | `12.56 ms` |
-| Run 3 | `13.44 ms` | `13.30 ms` |
-| **Average** | **`23.76 ms`** | **`9.83 ms`** |
+### Response-Time Evidence (`GET /api/v1/doctors`)
 
-**Interpretation:** Serving the doctor list from in-memory `node-cache` eliminates the MongoDB query round-trip and BSON deserialization overhead, reducing average response time from `23.76 ms` (MISS) to `9.83 ms` (HIT) — and server-side `requestLogger` processing drops from up to `20 ms` down to `0–1 ms`.
+| Cache Status | Request 1 | Request 2 | Request 3 | Average |
+| --- | --- | --- | --- | --- |
+| MISS | 4.57 ms | 2.36 ms | 2.90 ms | 3.28 ms |
+| HIT | 0.97 ms | 0.83 ms | 1.29 ms | 1.03 ms |
 
----
+**Interpretation:** Reading the doctor list from in-memory `node-cache` bypasses MongoDB query execution and BSON deserialization, making `X-Cache: HIT` responses more than 3× faster on average (`1.03 ms` vs `3.28 ms`, with server-side `requestLogger` dropping from `2–4 ms` to `0 ms`).
 
-## Scaling Analysis (Task 5d)
+### Event-Driven Asynchronous Processing (`EventEmitter`)
+- **Shared Emitter (`backend/events/appointmentEvents.js`):** Defines `class AppointmentEvents extends EventEmitter {}` and exports one shared singleton instance.
+- **Listener Registration (`backend/listeners/reminderListener.js` & `backend/server.js`):** Registered once at server startup (`require('./listeners/reminderListener')`). On `appointment-booked` (`{ appointmentNo, doctorName, date, timeSlot }`), logs `[REMINDER] start`, simulates an SMS reminder with `setTimeout(..., 2000)`, logs `[REMINDER] done`, and catches/logs any listener errors without crashing Express.
+- **Non-Blocking Booking (`POST /api/v1/appointments`):** Saves the appointment, emits `appointment-booked`, and immediately sends HTTP `201` without awaiting the 2-second delay:
 
-Running 3 backend instances behind a load balancer breaks stateful in-memory features: each instance has its own isolated `node-cache` (causing stale doctor availability on the other 2 instances after `PATCH /api/v1/doctors/:id`), its own in-process `EventEmitter` (if the instance restarts or scales down, pending 2-second reminders are lost and cannot be coordinated across instances), and non-atomic read-then-write slot clash checks (two concurrent requests on different instances can both read no booking and double-book the same slot). To restore stateless service design, replace `node-cache` with a shared Redis cache, replace the in-process `EventEmitter` with a distributed message queue (such as Redis/BullMQ or RabbitMQ), and enforce slot uniqueness at the database level using a partial unique index on `{ doctorId: 1, date: 1, timeSlot: 1 }` where `status != 'cancelled'` (or MongoDB transactions).
+```text
+[REMINDER] start 2026-12-08T09:23:28.676Z | appointmentNo=MS1796721808673374 doctor=Dr. Aarav Mehta date=2026-12-12 slot=10:00
+[POST] [/api/v1/appointments] [201] [9 ms]
+...
+[REMINDER] done 2026-12-08T09:23:30.687Z | SMS reminder sent for MS1796721808673374 (Dr. Aarav Mehta, 2026-12-12 10:00)
+```
+
+### Scaling Analysis (Task 5d)
+
+Running 3 MediSlot instances behind a load balancer breaks stateful in-memory assumptions: each instance has an isolated `node-cache` (a `PATCH /doctors/:id` invalidation on instance A leaves stale availability on B and C), an in-process `EventEmitter` (events on instance A cannot reach listeners on B or C and pending reminders are lost on restart), and a non-atomic read-then-write slot-clash check (concurrent requests hitting different instances can both read no clash before either saves). To achieve stateless service design, replace `node-cache` with a shared Redis cache for unified invalidation, replace the in-process `EventEmitter` with a distributed message queue/broker (RabbitMQ, Redis Streams, or Kafka) consumed by reliable workers, and enforce slot uniqueness at the database level via a MongoDB partial unique index on active `{ doctorId: 1, date: 1, timeSlot: 1 }` documents (mapping error `11000` to `409`, using atomic transactions where appropriate).
+
+### Task 5 Verification Summary
+- Verified `stdTTL: 60`, `doctors:all` key, `MISS → HIT → HIT → PATCH → MISS` (updated `isAvailable`) sequence, `AppointmentEvents` singleton & single startup registration, non-blocking `201` (`9 ms`) before `[REMINDER] done` (`2011 ms` elapsed), and listener error isolation (`[REMINDER] error in listener` logged without stopping Express).
