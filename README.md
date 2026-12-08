@@ -146,11 +146,33 @@ npm run preview
 
 ---
 
-## Richardson Maturity Model Level (Task 3)
+## Express REST API, Middleware Pipeline & JWT Authentication (Task 3)
+
+### 8 REST Endpoints (`/api/v1`)
+
+| Method | Endpoint | Access | Middleware & Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/auth/register` | Public | Registers a patient, hashes password with `bcrypt`, forces `role: 'patient'` (ignores client role), excludes password hash (`201`). |
+| `POST` | `/api/v1/auth/login` | Public | Verifies `email` and `password` with `bcrypt.compare`, issues `1h` JWT containing `{ id, role }` (`200` / `401`). |
+| `GET` | `/api/v1/doctors` | Public | Lists doctors with fees and `isAvailable` (`200`, supports Task 5 `node-cache`). |
+| `PATCH` | `/api/v1/doctors/:id` | Doctor | `authGuard` → `authorize('doctor')` → toggles `isAvailable` and invalidates `doctors:all` cache (`200`). |
+| `POST` | `/api/v1/appointments` | Patient | `authGuard` → `authorize('patient')` → `validateAppointment` → books slot, computes fee on server, rejects clashes (`409`), emits reminder (`201`). |
+| `GET` | `/api/v1/appointments/my` | Patient | `authGuard` → `authorize('patient')` → returns only `req.user.id` appointments sorted newest first (`200`). |
+| `PATCH` | `/api/v1/appointments/:id/cancel` | Owner | `authGuard` → verifies `appointment.patientId === req.user.id` (`403` otherwise) and status is `booked` (`200`). |
+| `PATCH` | `/api/v1/appointments/:id/status` | Doctor | `authGuard` → `authorize('doctor')` → enforces forward-only status transition `booked → checked-in → in-consultation → completed` (`200` / `400`). |
+
+### Middleware Pipeline & Security
+1. **`requestLogger` (`backend/middleware/requestLogger.js`):** Registered globally; captures start time and attaches `res.on('finish', ...)` to log `[METHOD] [PATH] [STATUS] [RESPONSE-TIME ms]` using the actual final HTTP status code.
+2. **`authGuard` (`backend/middleware/authGuard.js`):** Reads `Authorization: Bearer <token>`, verifies JWT signature and `1h` expiry, attaches `req.user = { id, role }`, and returns `401` if missing, invalid, or expired.
+3. **`authorize(...roles)` (`backend/middleware/authorize.js`):** Role guard returning `403` when `req.user.role` is not permitted (e.g., blocks patients from `PATCH /api/v1/doctors/:id` and `PATCH /api/v1/appointments/:id/status`).
+4. **`validateAppointment` (`backend/middleware/validateAppointment.js`):** Validates `mongoose.isValidObjectId(doctorId)`, valid non-past UTC date, allowed `timeSlot` (`09:00`–`12:30`), and allowed `visitType` (`in-person` | `video`), returning `400` **before any database query**.
+5. **404 & Global Error Handler (`backend/middleware/errorHandler.js`):** Registered last; returns `{ success: false, message }` without stack traces and maps Mongoose `ValidationError` → `400`, `CastError` → `400`, duplicate key `11000` → `409`, JWT errors → `401`, and unexpected server errors → `500` without leaking internal details.
+
+### Richardson Maturity Model Level (Task 3)
 
 **Level Reached: Level 2 (HTTP Verbs + Resource URIs + Semantic Status Codes)**
 
-The MediSlot API models domain entities as explicit resource URIs (`/api/v1/doctors`, `/api/v1/appointments`, `/api/v1/appointments/:id/cancel`) and uses proper HTTP methods (`GET`, `POST`, `PATCH`) with semantic status codes (`200`, `201`, `400`, `401`, `403`, `404`, `409`, `500`). It does not embed hypermedia navigation links (HATEOAS), which places it at Level 2 rather than Level 3.
+The MediSlot API models domain entities with resource-oriented URIs (`/api/v1/doctors`, `/api/v1/appointments`, `/api/v1/appointments/:id/cancel`) and pairs appropriate HTTP methods (`GET`, `POST`, `PATCH`) with semantic status codes (`200`, `201`, `400`, `401`, `403`, `404`, `409`, `500`). It does not embed HATEOAS hypermedia links in JSON payloads, so it reaches Level 2 rather than Level 3.
 
 ---
 
