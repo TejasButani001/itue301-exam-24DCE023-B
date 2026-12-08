@@ -203,6 +203,48 @@ The MediSlot API models domain entities with resource-oriented URIs (`/api/v1/do
 
 ---
 
+## MongoDB + Mongoose Schema Design, Validation & Business Rules (Task 4)
+
+### Schemas & Validation Rules (`{ timestamps: true }`)
+- **`User` (`backend/models/User.js`):**
+  - `name`: `String`, required, trimmed.
+  - `email`: `String`, required, `unique: true`, `lowercase: true`, trimmed.
+  - `password`: `String`, required, `select: false` (never exposed in API responses).
+  - `phone`: `String`, required, regex `/^\d{10}$/` (10 digits).
+  - `role`: `String`, `enum: ['patient', 'doctor', 'admin']`, `default: 'patient'`.
+- **`Doctor` (`backend/models/Doctor.js`):**
+  - `name`: `String`, required, trimmed.
+  - `specialization`: `String`, required, trimmed.
+  - `consultationFee`: `Number`, required, `min: 100`, `max: 5000`.
+  - `isAvailable`: `Boolean`, `default: true`.
+- **`Appointment` (`backend/models/Appointment.js`):**
+  - `appointmentNo`: `String`, required, `unique: true` (`MS` + timestamp + 3 random digits).
+  - `patientId`: `ObjectId` (`ref: 'User'`), required.
+  - `doctorId`: `ObjectId` (`ref: 'Doctor'`), required.
+  - `date`: `Date`, required (normalized to midnight UTC).
+  - `timeSlot`: `String`, required, `enum: ['09:00', '09:30', '10:00', '10:30', '11:00', '11:30', '12:00', '12:30']`.
+  - `visitType`: `String`, `enum: ['in-person', 'video']`, `default: 'in-person'`.
+  - `fee`: `Number`, `min: 0` (server-computed: `consultationFee` for `in-person`, `Math.round(consultationFee * 0.8)` for `video`; client-supplied fee ignored).
+  - `status`: `String`, `enum: ['booked', 'checked-in', 'in-consultation', 'completed', 'cancelled']`, `default: 'booked'`.
+
+### Compound Indexes & Seeding
+- `Appointment` compound indexes:
+  - `{ doctorId: 1, date: 1, timeSlot: 1 }` with `unique: true` and `partialFilterExpression: { status: { $in: ['booked', 'checked-in', 'in-consultation', 'completed'] } }` — enforces atomic concurrency protection against double-booking while allowing cancelled slots to be booked again.
+  - `{ patientId: 1, date: -1 }` — accelerates patient appointment listing sorted newest first.
+- **Seeding (`backend/utils/seedDoctors.js`):** Idempotently seeds 4 doctors (including `Dr. Neha Desai` with `isAvailable: false`) without creating duplicates on repeated runs or touching `users`/`appointments`.
+
+### Business Rules & Error Mapping
+- **Booking (`POST /api/v1/appointments`):** Rejects non-existent or unavailable doctors (`400`), checks active clash (`Appointment.findOne({ doctorId, date, timeSlot, status: { $ne: 'cancelled' } })` → `409`), normalizes date to midnight UTC, computes fee on server, generates unique `appointmentNo`, and returns `201`.
+- **Cancellation (`PATCH /api/v1/appointments/:id/cancel`):** Owner-only (`403` otherwise); only `'booked'` appointments may be cancelled (`400` otherwise); frees the slot for another patient.
+- **Status Transitions (`PATCH /api/v1/appointments/:id/status`):** Doctor-only; forward-only progression `booked → checked-in → in-consultation → completed`; backward, skipped, invalid, or cancelled-appointment updates return `400`.
+- **Listing (`GET /api/v1/appointments/my`):** Filters by `patientId: req.user.id`, sorts `{ date: -1, createdAt: -1 }`, and populates `doctorId` (`name specialization`).
+- **Mongoose Error Mapping (`backend/middleware/errorHandler.js`):** `ValidationError` → `400` with `errors` message list, duplicate key `11000` (email, `appointmentNo`, or concurrent slot conflict) → `409`, `CastError` → `400`, unexpected errors → `500` without stack traces.
+
+### Task 4 Verification Results (Isolated `medislot_test`)
+- Verified all 22 test cases (`ALL_22_TASK4_CASES_PASSED`), including concurrent `Promise.all` booking race returning `[201, 409]`, cancelled slot rebooking (`201`), forward-only transitions (`200`) vs backward/skipped/cancelled rejections (`400`), and newest-first populated `GET /api/v1/appointments/my`.
+
+---
+
 ## Cache Response-Time Evidence (Task 5)
 
 Measured end-to-end against `GET /api/v1/doctors` (`node-cache`, 60s TTL, key `doctors:all`, invalidated via `PATCH /api/v1/doctors/:id`):

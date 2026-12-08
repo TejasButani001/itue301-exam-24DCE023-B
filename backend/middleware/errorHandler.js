@@ -17,8 +17,14 @@ const errorHandler = (err, req, res, next) => {
 
   if (err.code === 11000) {
     const duplicateField = err.keyPattern ? Object.keys(err.keyPattern)[0] : null;
-    const message =
-      duplicateField === 'email'
+    const isSlotConflict =
+      err.keyPattern &&
+      err.keyPattern.doctorId &&
+      err.keyPattern.date &&
+      err.keyPattern.timeSlot;
+    const message = isSlotConflict
+      ? 'This time slot is already booked for the selected doctor'
+      : duplicateField === 'email'
         ? 'Email is already registered'
         : duplicateField
           ? `${duplicateField} already exists`
